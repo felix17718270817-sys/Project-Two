@@ -1,0 +1,170 @@
+---
+title: "Air Quality at RDU Airport"
+output:
+  word_document:
+    reference_docx: assets/report-template.docx
+params:
+  data_dir: "data"
+  o3_unit: "ppm"
+---
+
+```{r setup, include=FALSE}
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, fig.width = 6.1, dpi = 220)
+source("clean_air_quality.R")
+
+years <- 2018:2020
+csv_paths <- file.path(params$data_dir, paste0("AQ_", years, ".csv"))
+missing_paths <- csv_paths[!file.exists(csv_paths)]
+if (length(missing_paths) > 0) {
+  stop("Missing CSV files: ", paste(missing_paths, collapse = ", "), call. = FALSE)
+}
+
+o3_unit <- match.arg(params$o3_unit, c("ppm", "ppb"))
+pm25_unit <- "\u00b5g/m\u00b3"
+pollutant_labels <- c(
+  co = "CO (ppm)",
+  pm25 = paste0("PM2.5 (", pm25_unit, ", local conditions)"),
+  o3 = paste0("O3 (", o3_unit, ")")
+)
+
+# Clean each file and use a common format for summaries and plots.
+air_long <- bind_rows(lapply(csv_paths, clean_air_quality, o3_unit = o3_unit)) |>
+  mutate(
+    year = as.integer(format(date, "%Y")),
+    month = factor(as.integer(format(date, "%m")), levels = 1:12, labels = month.abb)
+  ) |>
+  pivot_longer(c(co, pm25, o3), names_to = "pollutant", values_to = "concentration") |>
+  mutate(pollutant = factor(pollutant, levels = names(pollutant_labels)))
+```
+
+This report summarizes daily concentrations of carbon monoxide (CO), fine particulate matter (PM2.5), and ozone (O3) measured by an EPA monitor at Raleigh-Durham International Airport from January 2018 through April 2020.
+
+[Project-Two on GitHub](https://github.com/felix17718270817-sys/Project-Two)
+
+# Data and Methods
+
+I removed exact duplicate rows and set negative readings to zero. For each pollutant, I averaged the available readings on days with multiple measurements. For Figure 1, I pooled daily values for the same calendar month across years and calculated the mean and 95% confidence interval for each pollutant in each month.
+
+# Daily Concentration Ranges
+
+```{r annual-tables, results='asis', warning=FALSE}
+annual_ranges <- air_long |>
+  group_by(year, pollutant) |>
+  summarise(
+    minimum = if (all(is.na(concentration))) NA_real_ else min(concentration, na.rm = TRUE),
+    maximum = if (all(is.na(concentration))) NA_real_ else max(concentration, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+for (current_year in years) {
+  year_table <- annual_ranges |>
+    filter(year == current_year) |>
+    transmute(
+      `Pollutant (unit)` = unname(pollutant_labels[as.character(pollutant)]),
+      Minimum = minimum,
+      Maximum = maximum
+    )
+
+  coverage <- if (current_year == 2020) " (January through April)" else ""
+  table_number <- match(current_year, years)
+  print(knitr::kable(
+    year_table,
+    format = "pipe",
+    align = c("l", "r", "r"),
+    digits = 3,
+    format.args = list(nsmall = 3),
+    caption = paste0(
+      "Table ", table_number, ". Minimum and maximum daily concentrations in ",
+      current_year, coverage
+    )
+  ))
+  cat("\n\n")
+}
+```
+
+\newpage
+
+# Monthly Patterns
+
+```{r co-o3-plot, fig.height=2.8}
+# Pool daily values within each calendar month across the available years.
+monthly_co_o3 <- air_long |>
+  filter(pollutant %in% c("co", "o3"), !is.na(concentration)) |>
+  group_by(pollutant, month) |>
+  summarise(
+    n = n(),
+    average = mean(concentration),
+    sd_daily = sd(concentration),
+    .groups = "drop"
+  ) |>
+  mutate(
+    margin = 1.96 * sd_daily / sqrt(n),
+    lower = average - margin,
+    upper = average + margin
+  )
+
+ggplot(monthly_co_o3, aes(month, average, color = pollutant)) +
+  geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.18) +
+  geom_point(size = 2.3) +
+  facet_wrap(
+    vars(pollutant), ncol = 1, scales = "free_y",
+    labeller = as_labeller(pollutant_labels)
+  ) +
+  scale_x_discrete(drop = FALSE) +
+  scale_color_manual(values = c(co = "#236B9C", o3 = "#A84C19")) +
+  labs(
+    title = "Monthly mean CO and ozone concentrations",
+    subtitle = "Pooled daily observations with 95% confidence intervals",
+    x = "Month", y = "Mean daily concentration"
+  ) +
+  theme_minimal(base_size = 10.5) +
+  theme(
+    legend.position = "none",
+    panel.grid.minor = element_blank(),
+    plot.title = element_text(face = "bold")
+  )
+```
+
+**Figure 1. Monthly means and 95% confidence intervals for CO and ozone.**
+
+I used separate y-axis scales so that the monthly pattern for each pollutant is easy to see.
+
+```{r pm25-plot, fig.height=2.35}
+pm25_daily <- air_long |>
+  filter(pollutant == "pm25", !is.na(concentration)) |>
+  mutate(year = factor(year, levels = years))
+
+ggplot(pm25_daily, aes(month, concentration, fill = year)) +
+  geom_boxplot(
+    width = 0.75, outlier.size = 0.9, outlier.alpha = 0.65,
+    position = position_dodge2(preserve = "single")
+  ) +
+  scale_x_discrete(drop = FALSE) +
+  scale_fill_manual(values = c("2018" = "#5E9BC9", "2019" = "#E4A34E", "2020" = "#78AC89")) +
+  labs(
+    title = "Daily PM2.5 concentrations by month and year",
+    x = "Month", y = paste0("PM2.5 (", pm25_unit, ")"), fill = "Year"
+  ) +
+  theme_minimal(base_size = 10.5) +
+  theme(
+    legend.position = "bottom",
+    panel.grid.minor = element_blank(),
+    plot.title = element_text(face = "bold")
+  )
+```
+
+**Figure 2. Daily PM2.5 concentrations by month and year.**
+
+I used boxplots to compare the median and spread of daily PM2.5 across months and years.
+
+# Interpretation
+
+The pooled monthly mean peaked in December for CO and in June for ozone. February 2020 had the highest daily PM2.5 concentration in the dataset (31.200 µg/m³) and the lowest February median of the three years. The monthly estimates use all three years for January through April and only 2018 and 2019 for May through December.
+
+# AI Use Statement
+
+I wrote the R code and the first draft of the report myself. I used ChatGPT to clean up the code and make some sentences clearer. I ran the code on the original CSV files and checked the results.
